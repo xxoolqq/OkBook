@@ -1,0 +1,20 @@
+# ---- Python 运行时产物 ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# ---- 虚拟环境 ----
+.venv/
+venv/
+env/
+
+# ---- PyInstaller 打包产物 ----
+src/build/
+src/dist/
+build/
+dist/
+
+# ---- IDE / 工具目录 ----
+.idea/
+.trae/

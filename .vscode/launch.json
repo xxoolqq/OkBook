@@ -1,0 +1,93 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "GUI 主程序 (main.py)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/src/main.py",
+      "console": "internalConsole",
+      "cwd": "${workspaceFolder}/src",
+      "env": {
+        "PYTHONPATH": "${workspaceFolder}/src",
+        "QT_QPA_PLATFORM": "windows"
+      },
+      "justMyCode": false
+    },
+    {
+      "name": "docx→md markitdown (docx2md.py)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/src/docx2md/docx2md.py",
+      "args": ["${input:docxFile}", "-d", "${input:outDir}"],
+      "console": "integratedTerminal",
+      "cwd": "${workspaceFolder}/src",
+      "env": { "PYTHONPATH": "${workspaceFolder}/src" },
+      "justMyCode": false
+    },
+    {
+      "name": "md→docx markdocx+扩展",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/src/markdown2docx/md2docxUserMarkdocxMathJax3.py",
+      "args": ["${input:mdFile}", "-o", "${input:docxOut}"],
+      "console": "integratedTerminal",
+      "cwd": "${workspaceFolder}/src",
+      "env": { "PYTHONPATH": "${workspaceFolder}/src" },
+      "justMyCode": false
+    },
+    {
+      "name": "docx→md anydoc (word2md.py)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/src/docx2md/word2md.py",
+      "args": ["${input:docxFile}", "${input:mdOut}"],
+      "console": "integratedTerminal",
+      "cwd": "${workspaceFolder}/src",
+      "env": { "PYTHONPATH": "${workspaceFolder}/src" },
+      "justMyCode": false
+    },
+    {
+      "name": "幂等往返测试 (idempotent.py)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${env:TEMP}/idempotent.py",
+      "console": "integratedTerminal",
+      "cwd": "${workspaceFolder}/src",
+      "env": { "PYTHONPATH": "${workspaceFolder}/src" },
+      "justMyCode": false
+    }
+  ],
+  "inputs": [
+    {
+      "id": "docxFile",
+      "type": "promptString",
+      "description": "docx 文件路径",
+      "default": "C:/Users/xxool/AppData/Local/Temp/regress_out/test_h.docx"
+    },
+    {
+      "id": "outDir",
+      "type": "promptString",
+      "description": "md 输出目录",
+      "default": "C:/Users/xxool/AppData/Local/Temp/back_all"
+    },
+    {
+      "id": "mdFile",
+      "type": "promptString",
+      "description": "md 文件路径",
+      "default": "C:/Users/xxool/AppData/Local/Temp/back_all/test_h.md"
+    },
+    {
+      "id": "docxOut",
+      "type": "promptString",
+      "description": "docx 输出路径",
+      "default": "${env:TEMP}/debug_out.docx"
+    },
+    {
+      "id": "mdOut",
+      "type": "promptString",
+      "description": "md 输出路径",
+      "default": "${env:TEMP}/debug_out.md"
+    }
+  ]
+}
