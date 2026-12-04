@@ -1,14 +1,17 @@
 # -*- coding: utf-8 -*-
-"""OkBook 主程序（PyQt6 GUI）—— 四个功能标签页：
+"""OkBook 主程序（PyQt6 GUI）—— 五个功能标签页：
 
 1. doc → docx 批量转换（依赖本机 Word，win32com）
 2. docx → Markdown（docxFormula2LaTex 公式转 LaTeX + anydoc）
 3. Markdown → docx（公式经 MathJax V8 转原生可编辑 OMML）
 4. 公式工具（单条 LaTeX → OMML XML 预览/存 docx，迁自 md2docx_omml）
+5. 截屏识别（框选屏幕公式区域 → MathCraft / pix2text 识别为 LaTeX）
 
 在 src 目录下运行：python main.py
 """
+import os
 import sys
+import traceback
 from datetime import date
 from pathlib import Path
 
@@ -17,16 +20,43 @@ _SRC_DIR = Path(__file__).resolve().parent
 if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
 
-from PyQt6.QtCore import QPointF, QThread, Qt, pyqtSignal
+
+def _configure_bundled_models():
+    """绿色版（模型随包内置）时，把各 OCR 引擎的模型根目录指向包内。
+
+    四个引擎的模型查找位置都可覆盖：MathCraft 自身就会查
+    ``_MEIPASS/MathCraft/models``；pix2text / cnstd / cnocr 认各自的
+    ``*_HOME`` 环境变量。这些默认值在各自模块 import 时求值，所以必须在
+    任何引擎被导入之前设置（本函数在 main() 最开始调用）。
+    脚本态不干预，仍用用户目录下已下载的缓存。
+    """
+    if not getattr(sys, "frozen", False):
+        return
+    base = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
+    for key, sub in (
+        ("PIX2TEXT_HOME", ("models", "pix2text")),
+        ("CNSTD_HOME", ("models", "cnstd")),
+        ("CNOCR_HOME", ("models", "cnocr")),
+    ):
+        path = base.joinpath(*sub)
+        if path.is_dir():
+            os.environ[key] = str(path)
+
+
+_configure_bundled_models()
+
+from PyQt6.QtCore import QPointF, QThread, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import (
     QAction,
     QColor,
     QFont,
     QIcon,
+    QKeySequence,
     QPainter,
     QPalette,
     QPen,
     QPixmap,
+    QShortcut,
 )
 from PyQt6.QtWidgets import (
     QApplication,
@@ -770,7 +800,194 @@ class EquationTab(QWidget):
 
 
 # ===========================================================================
-# 主窗口：QTabWidget 聚合四个标签页
+# 标签页 5：截屏识公式
+# ===========================================================================
+
+class ScreenshotWorker(QThread):
+    """后台识别截屏图片（引擎首次加载模型较慢，避免界面卡死）。"""
+
+    log = pyqtSignal(str)
+    result = pyqtSignal(str)
+    error = pyqtSignal(str)
+
+    def __init__(self, png_bytes: bytes, engine: str, mode: str = "formula",
+                 parent=None):
+        super().__init__(parent)
+        self._png = png_bytes
+        self._engine = engine
+        self._mode = mode          # formula（纯公式）| mixed（文字 + 公式）
+
+    def run(self):
+        try:
+            from screenshot import engines
+            if self._mode == "mixed":
+                if self._engine == "mathcraft":
+                    self.log.emit("模式：文字 + 公式混排（MathCraft）")
+                    latex = engines.recognize_mixed(self._png, self.log.emit)
+                else:
+                    self.log.emit("模式：文字 + 公式混排（pix2text）")
+                    latex = engines.recognize_pix2text_mixed(
+                        self._png, self.log.emit)
+            elif self._engine == "mathcraft":
+                self.log.emit("引擎：MathCraft（ONNX）")
+                engines.ensure_mathcraft_models(self.log.emit)
+                latex = engines.recognize_mathcraft(self._png, self.log.emit)
+            else:
+                self.log.emit("引擎：pix2text")
+                latex = engines.recognize_pix2text(self._png, self.log.emit)
+            if not latex:
+                self.error.emit("未识别到内容（结果为空或识别退化）")
+                return
+            self.log.emit(f"识别完成，{len(latex)} 字符")
+            self.result.emit(latex)
+        except Exception as e:  # noqa: BLE011
+            # 完整堆栈进日志，便于定位（界面上只显示简短信息）
+            self.log.emit(traceback.format_exc().strip())
+            self.error.emit(f"{type(e).__name__}: {e}")
+
+
+class ScreenshotTab(QWidget):
+    """截屏识公式标签页：抓屏框选 → 识别 → LaTeX 结果。"""
+
+    HOTKEY = "Ctrl+Alt+Q"
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.worker = None
+        self._mode = "formula"
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(12)
+
+        card, card_lay = _make_card("截屏识别")
+        hint = QLabel(
+            f"按 {self.HOTKEY} 或点下方按钮，拖拽框选屏幕区域（Esc 取消）；"
+            "识别结果自动填入下方并复制到剪贴板。"
+            "「文字 + 公式」用于段落混排，两个引擎均可（输出 Markdown）。")
+        hint.setObjectName("hintLabel")
+        hint.setWordWrap(True)
+        card_lay.addWidget(hint)
+
+        # 引擎选择（与标签页 2 同款排列："引擎："与第一个选项同行）
+        grid = QGridLayout()
+        self.rb_mathcraft = QRadioButton(
+            "MathCraft（ONNX，首次需下载模型约 168MB）")
+        self.rb_pix2text = QRadioButton("pix2text（本地已有模型）")
+        self.rb_mathcraft.setChecked(True)
+        self._engine_group = QButtonGroup(self)
+        self._engine_group.addButton(self.rb_mathcraft)
+        self._engine_group.addButton(self.rb_pix2text)
+        grid.addWidget(QLabel("引擎："), 0, 0)
+        grid.addWidget(self.rb_mathcraft, 0, 1)
+        grid.addWidget(self.rb_pix2text, 1, 1)
+        wrap = QHBoxLayout()
+        wrap.addLayout(grid)
+        wrap.addStretch(1)
+        card_lay.addLayout(wrap)
+
+        row = QHBoxLayout()
+        self.btn_capture = QPushButton(f"开始截屏识别（{self.HOTKEY}）")
+        self.btn_capture.setProperty("type", "primary")
+        self.btn_capture.clicked.connect(lambda: self.on_capture("formula"))
+        self.btn_mixed = QPushButton("截屏识别（文字 + 公式）")
+        self.btn_mixed.clicked.connect(lambda: self.on_capture("mixed"))
+        row.addWidget(self.btn_capture)
+        row.addWidget(self.btn_mixed)
+        row.addStretch(1)
+        card_lay.addLayout(row)
+        layout.addWidget(card)
+
+        result_card, result_lay = _make_card("识别结果（LaTeX / Markdown）")
+        self.result = QPlainTextEdit()
+        self.result.setReadOnly(True)
+        self.result.setPlaceholderText("识别结果将显示在这里")
+        result_lay.addWidget(self.result)
+        result_row = QHBoxLayout()
+        self.btn_copy = QPushButton("复制结果")
+        self.btn_copy.setEnabled(False)
+        self.btn_copy.clicked.connect(self.on_copy)
+        result_row.addWidget(self.btn_copy)
+        result_row.addStretch(1)
+        result_lay.addLayout(result_row)
+        layout.addWidget(result_card, 1)
+
+        log_card, log_lay = _make_card("运行日志")
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setObjectName("logView")
+        log_lay.addWidget(self.log)
+        layout.addWidget(log_card, 1)
+
+        QShortcut(QKeySequence(self.HOTKEY), self, activated=self.on_capture)
+
+    def on_capture(self, mode="formula"):
+        if self.worker and self.worker.isRunning():
+            return
+        self._mode = mode          # formula | mixed
+        self.log.clear()
+        self.result.clear()
+        self.btn_copy.setEnabled(False)
+        # 先隐藏主窗口，避免自己被抓进截图；留一帧给窗口管理器重绘
+        self.window().hide()
+        QTimer.singleShot(180, self._capture_now)
+
+    def _set_buttons_enabled(self, enabled: bool):
+        self.btn_capture.setEnabled(enabled)
+        self.btn_mixed.setEnabled(enabled)
+
+    def _capture_now(self):
+        try:
+            from screenshot.capture import pixmap_to_png_bytes, select_region
+
+            pixmap = select_region()
+        except Exception as e:  # noqa: BLE011
+            self.window().show()
+            self.log.appendPlainText(f"[失败] {type(e).__name__}: {e}")
+            QMessageBox.critical(self, "截屏失败", str(e))
+            return
+        self.window().show()
+        if pixmap is None or pixmap.isNull():
+            self.log.appendPlainText("已取消截屏")
+            return
+
+        try:
+            from screenshot.capture import pixmap_to_png_bytes
+
+            png = pixmap_to_png_bytes(pixmap)
+            self.log.appendPlainText(
+                f"已选取 {pixmap.width()}×{pixmap.height()} 像素，开始识别...")
+            engine = ("mathcraft" if self.rb_mathcraft.isChecked()
+                      else "pix2text")
+            self._set_buttons_enabled(False)
+            self.worker = ScreenshotWorker(png, engine, mode=self._mode)
+            self.worker.log.connect(self.log.appendPlainText)
+            self.worker.result.connect(self.on_result)
+            self.worker.error.connect(self.on_error)
+            self.worker.start()
+        except Exception as e:  # noqa: BLE011 保证按钮不会卡在禁用态
+            self.log.appendPlainText(traceback.format_exc().strip())
+            self._set_buttons_enabled(True)
+            QMessageBox.critical(self, "识别失败", f"{type(e).__name__}: {e}")
+
+    def on_result(self, latex):
+        self.result.setPlainText(latex)
+        self.btn_copy.setEnabled(True)
+        self._set_buttons_enabled(True)
+        QApplication.clipboard().setText(latex)   # 直接可用，省一次点击
+
+    def on_error(self, msg):
+        self.log.appendPlainText(f"[失败] {msg}")
+        self._set_buttons_enabled(True)
+        QMessageBox.warning(self, "识别失败", msg)
+
+    def on_copy(self):
+        QApplication.clipboard().setText(self.result.toPlainText())
+        self.log.appendPlainText("已复制到剪贴板")
+
+
+# ===========================================================================
+# 主窗口：QTabWidget 聚合五个标签页
 # ===========================================================================
 
 class MainWindow(QMainWindow):
@@ -785,6 +1002,7 @@ class MainWindow(QMainWindow):
         tabs.addTab(Docx2MdTab(), "docx → Markdown")
         tabs.addTab(Md2DocxTab(), "Markdown → docx")
         tabs.addTab(EquationTab(), "公式工具")
+        tabs.addTab(ScreenshotTab(), "截屏识别")
         self.setCentralWidget(tabs)
 
         mb = self.menuBar()

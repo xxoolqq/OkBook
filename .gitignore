@@ -15,6 +15,9 @@ src/dist/
 build/
 dist/
 
+# ---- 打包用模型暂存（约 575 MB，随包内置，不入库）----
+src/models_bundle/
+
 # ---- IDE / 工具目录 ----
 .idea/
 .trae/
